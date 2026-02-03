@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Super Multi-Chat</title>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+        import { getFirestore, collection, addDoc, query, orderBy, onSnapshot, doc, setDoc, getDoc, updateDoc, arrayUnion } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+        import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+
+        // あなたのFirebase設定を反映
+        const firebaseConfig = {
+            apiKey: "AIzaSyCubqJxm5IBQNWEC2Is0tb3uwBQ4PzJfZc",
+            authDomain: "to-sutochat.firebaseapp.com",
+            projectId: "to-sutochat",
+            storageBucket: "to-sutochat.firebasestorage.app",
+            messagingSenderId: "1030589188674",
+            appId: "1:1030589188674:web:bd9f63909994a1ebea7bdb"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+
+        let currentUser = null;
+        let currentRoom = "public"; // 初期は全員チャット
+
+        // --- 1. 認証 & プロフィール保存 ---
+        window.handleAuth = async () => {
+            const name = document.getElementById('username').value;
+            const pass = document.getElementById('password').value;
+            const email = `${name}@chat.com`;
+            try {
+                await signInWithEmailAndPassword(auth, email, pass);
+            } catch (e) {
+                const res = await createUserWithEmailAndPassword(auth, email, pass);
+                await setDoc(doc(db, "users", res.user.uid), { name: name, online: true, color: "#8de055" });
+            }
+        };
+
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                currentUser = user;
+                document.getElementById('login-screen').style.display = 'none';
+                document.getElementById('main-app').style.display = 'flex';
+                const snap = await getDoc(doc(db, "users", user.uid));
+                if(snap.exists()) applySettings(snap.data());
+                setupRealtime();
+            }
+        });
+
+        function applySettings(data) {
+            if(data.bg) document.body.style.backgroundImage = `url(${data.bg})`;
+            document.documentElement.style.setProperty('--msg-bg-color', data.color || "#8de055");
+        }
+
+        // --- 2. リアルタイム同期 (メッセージ・オンライン・伝言) ---
+        function setupRealtime() {
+            // オンライン状況
+            onSnapshot(collection(db, "users"), (snap) => {
+                const list = [];
+                snap.forEach(d => { if(d.data().online) list.push(d.data().name); });
+                document.getElementById('online-count').innerText = `オンライン: ${list.length}人 (${list.join(', ')})`;
+            });
+
+            // 伝言板
+            onSnapshot(doc(db, "config", "board"), (d) => {
+                if(d.exists()) document.getElementById('board-text').innerText = d.data().content;
+            });
+
+            // チャット履歴
+            const q = query(collection(db, "chats"), orderBy("time", "asc"));
+            onSnapshot(q, (snap) => {
+                const area = document.getElementById('messages');
+                area.innerHTML = "";
+                snap.forEach(d => {
+                    const msg = d.data();
+                    const isMe = msg.sender === currentUser.uid;
+                    const reactions = msg.reactions || [];
+                    const div = document.createElement('div');
+                    div.className = `msg-row ${isMe ? 'my-row' : ''}`;
+                    div.innerHTML = `
+                        <div class="bubble ${isMe ? 'my-bubble' : 'other-bubble'}" onclick="addReaction('${d.id}')">
+                            <small>${msg.name}</small><div>${msg.text}</div>
+                            <div class="reactions">${reactions.join('')}</div>
+                        </div>
+                    `;
+                    area.appendChild(div);
+                });
+                area.scrollTop = area.scrollHeight;
+            });
+        }
+
+        // --- 3. アクション ---
+        window.send = async () => {
+            const input = document.getElementById('msg-input');
+            if(!input.value) return;
+            const snap = await getDoc(doc(db, "users", currentUser.uid));
+            await addDoc(collection(db, "chats"), {
+                text: input.value,
+                sender: currentUser.uid,
+                name: snap.data().name,
+                time: Date.now(),
+                reactions: []
+            });
+            input.value = "";
+        };
+
+        window.addReaction = async (id) => {
+            const emoji = prompt("リアクション(👍,❤️,😆など):");
+            if(emoji) await updateDoc(doc(db, "chats", id), { reactions: arrayUnion(emoji) });
+        };
+
+        window.updateBoard = async () => {
+            const t = prompt("新しい伝言:");
+            if(t) await setDoc(doc(db, "config", "board"), { content: t });
+        };
+
+        window.updateBg = (input) => {
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                document.body.style.backgroundImage = `url(${e.target.result})`;
+                await updateDoc(doc(db, "users", currentUser.uid), { bg: e.target.result });
+            };
+            reader.readAsDataURL(input.files[0]);
+        };
+    </script>
+    <style>
+        :root { --msg-bg-color: #8de055; }
+        body { font-family: sans-serif; margin: 0; height: 100vh; display: flex; flex-direction: column; background-color: #7494c0; background-size: cover; }
+        #login-screen { margin: auto; background: white; padding: 30px; border-radius: 15px; text-align: center; }
+        #main-app { display: none; flex-direction: column; height: 100%; }
+        header { background: #27323f; color: white; padding: 10px; }
+        #bulletin-board { background: #fffde7; padding: 8px; border-bottom: 2px solid #ffd600; font-size: 13px; }
+        #messages { flex: 1; overflow-y: auto; padding: 15px; display: flex; flex-direction: column; gap: 10px; }
+        .msg-row { display: flex; gap: 10px; }
+        .my-row { flex-direction: row-reverse; }
+        .bubble { padding: 10px; border-radius: 15px; max-width: 70%; position: relative; cursor: pointer; }
+        .my-bubble { background: var(--msg-bg-color); }
+        .other-bubble { background: white; }
+        .reactions { font-size: 12px; position: absolute; bottom: -15px; right: 5px; }
+        footer { background: white; padding: 10px; display: flex; flex-direction: column; gap: 5px; }
+    </style>
+</head>
+<body>
+    <div id="login-screen">
+        <h2>Multi Chat</h2>
+        <input type="text" id="username" placeholder="名前" style="padding:10px; margin:5px;"><br>
+        <input type="password" id="password" placeholder="パスワード" style="padding:10px; margin:5px;"><br>
+        <button onclick="handleAuth()" style="padding:10px 20px; background:#00c300; color:white; border:none;">入室</button>
+    </div>
+
+    <div id="main-app">
+        <header>
+            <div id="online-count" style="font-size:12px;">オンライン: 確認中...</div>
+            <div style="text-align:right">
+                <label>🖼️背景変更<input type="file" style="display:none" onchange="updateBg(this)"></label>
+            </div>
+        </header>
+        <div id="bulletin-board" onclick="updateBoard()">📌 <strong>伝言:</strong> <span id="board-text">タップして更新</span></div>
+        <div id="messages"></div>
+        <footer>
+            <div style="display:flex; gap:10px;">
+                <input type="text" id="msg-input" placeholder="メッセージ..." style="flex:1; padding:10px; border-radius:20px;">
+                <button onclick="send()" style="border:none; background:none; font-size:24px;">🚀</button>
+            </div>
+        </footer>
+    </div>
+</body>
+</html>
+
